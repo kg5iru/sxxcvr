@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+//
+// SXceiver hardware version 1.1 and later on the Radxa Cubie A7Z.
+//
+// Radxa Cubie A7Z (Allwinner A733) only. See sx1255_cubie_a7z_common.dtsi
+// for the I2S/SPI routing. Enable only one sx1255_*cubie_a7z overlay.
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	metadata {
+		title = "SX1255 SXceiver HAT v1.1+";
+		compatible = "radxa,cubie-a7z";
+		category = "misc";
+		exclusive = "i2s0_plat", "i2s0_mach", "spi1",
+			    "PB5", "PB6", "PB7", "PB8",
+			    "PD10", "PD11", "PD12", "PD13", "PB2", "PL7", "PJ24";
+		description = "Original SXceiver HAT, hardware version 1.1 or later.\nReset on pin 29 (PB2), TX switch on pin 15 (PL7), RX switch on pin 16 (PJ24).\nUse SoapySX board=sxceiver.";
+	};
+};
+
+&{/} {
+	/* Read by SoapySX as defaults for its device arguments. */
+	sx1255-hat-wiring {
+		board = "sxceiver";
+		spi = "/dev/spidev1.0";
+		alsa_rx = "hw:CARD=SX1255,DEV=0";
+		alsa_tx = "hw:CARD=SX1255,DEV=0";
+		/* header pin 29, PB2 */
+		reset_gpiochip = "gpiochip0";
+		reset_gpio = "34";
+		/* header pin 15, PL7 */
+		tx_gpiochip = "gpiochip1";
+		tx_gpio = "7";
+		/* header pin 16, PJ24 */
+		rx_gpiochip = "gpiochip0";
+		rx_gpio = "312";
+	};
+};
+
+/include/ "sx1255_cubie_a7z_common.dtsi"

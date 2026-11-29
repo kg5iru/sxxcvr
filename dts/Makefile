@@ -45,6 +45,10 @@ all: $(BUILD_DIR)/eeprom.bin
 
 overlays: $(BUILD_DIR)/sx1255_m17_raspberrypi.dtbo
 
+# Radxa Cubie A7Z (Allwinner A733) overlays, one per HAT wiring.
+CUBIE_A7Z_OVERLAYS:=sx1255_cubie_a7z sx1255_v1_0_cubie_a7z sx1255_m17_cubie_a7z
+cubie-a7z-overlays: $(CUBIE_A7Z_OVERLAYS:%=$(BUILD_DIR)/%.dtbo)
+
 $(BUILD_DIR):
 	mkdir -p -- "$(BUILD_DIR)"
 
@@ -59,6 +63,11 @@ $(BUILD_DIR)/sx1255_raspberrypi.dtbo: sx1255_raspberrypi.dts | $(BUILD_DIR)
 $(BUILD_DIR)/sx1255_m17_raspberrypi.dtbo: sx1255_m17_raspberrypi.dts | $(BUILD_DIR)
 	dtc -Wno-unit_address_vs_reg "$<" > "$@"
 
+# Overlay fragments cannot see the parent bus cell sizes, so dtc's
+# address checks only produce false positives for the spidev child.
+$(BUILD_DIR)/%_cubie_a7z.dtbo: %_cubie_a7z.dts sx1255_cubie_a7z_common.dtsi | $(BUILD_DIR)
+	dtc -@ -Wno-unit_address_vs_reg -Wno-reg_format -Wno-avoid_default_addr_size "$<" > "$@"
+
 $(BUILD_DIR)/eeprom.bin: $(BUILD_DIR)/eeprom_settings.txt $(BUILD_DIR)/sx1255_raspberrypi.dtbo | $(BUILD_DIR)
 	$(EEPMAKE) "$<" "$@" "$(BUILD_DIR)/sx1255_raspberrypi.dtbo"
 
@@ -69,4 +78,4 @@ write_eeprom: $(BUILD_DIR)/eeprom.bin
 clean:
 	rm -rf -- "$(BUILD_DIR)"
 
-.PHONY: all overlays write_eeprom clean
+.PHONY: all overlays cubie-a7z-overlays write_eeprom clean

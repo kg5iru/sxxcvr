@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+//
+// SXceiver hardware version 1.0 and the Z32IT LittlePA/BigPA
+// (SX1255-Tetra-TMO-HS-HAT) on the Radxa Cubie A7Z. These boards switch
+// TX/RX with Raspberry Pi GPIO12/GPIO13.
+//
+// Radxa Cubie A7Z (Allwinner A733) only. See sx1255_cubie_a7z_common.dtsi
+// for the I2S/SPI routing. Enable only one sx1255_*cubie_a7z overlay.
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	metadata {
+		title = "SX1255 SXceiver v1.0 / Z32IT LittlePA/BigPA HAT";
+		compatible = "radxa,cubie-a7z";
+		category = "misc";
+		exclusive = "i2s0_plat", "i2s0_mach", "spi1",
+			    "PB5", "PB6", "PB7", "PB8",
+			    "PD10", "PD11", "PD12", "PD13", "PB2", "PM5", "PM3";
+		description = "SXceiver HAT hardware version 1.0 and Z32IT LittlePA/BigPA (SX1255-Tetra-TMO-HS-HAT).\nReset on pin 29 (PB2), TX switch on pin 32 (PM5), RX switch on pin 33 (PM3).\nUse SoapySX board=sxceiver.";
+	};
+};
+
+&{/} {
+	/* Read by SoapySX as defaults for its device arguments. */
+	sx1255-hat-wiring {
+		board = "sxceiver";
+		spi = "/dev/spidev1.0";
+		alsa_rx = "hw:CARD=SX1255,DEV=0";
+		alsa_tx = "hw:CARD=SX1255,DEV=0";
+		/* header pin 29, PB2 */
+		reset_gpiochip = "gpiochip0";
+		reset_gpio = "34";
+		/* header pin 32, PM5 */
+		tx_gpiochip = "gpiochip1";
+		tx_gpio = "37";
+		/* header pin 33, PM3 */
+		rx_gpiochip = "gpiochip1";
+		rx_gpio = "35";
+	};
+};
+
+/include/ "sx1255_cubie_a7z_common.dtsi"

@@ -10,6 +10,7 @@
 #include <climits>
 #include <cmath>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <thread>
@@ -83,6 +84,12 @@ struct board_config {
     std::string name;
     std::string spi_path;
     std::string gpiochip_path;
+    // GPIO character device of each control line. These default to
+    // gpiochip_path but differ on boards (e.g. Allwinner) whose header
+    // pins are spread over several GPIO controllers.
+    std::string reset_gpiochip_path;
+    std::string rx_gpiochip_path;
+    std::string tx_gpiochip_path;
     std::string alsa_rx_path;
     std::string alsa_tx_path;
     unsigned reset_gpio;
@@ -137,6 +144,71 @@ static bool m17_overlay_is_loaded(void)
         "m17-project,sx1255-hat");
 }
 
+// Non-Raspberry Pi boards cannot use the HAT EEPROM and wire the HAT to
+// different SPI, I2S and GPIO controllers. Their device-tree overlay adds
+// a /sx1255-hat-wiring node whose string properties use the same names as
+// the device arguments (board, spi, gpiochip, reset_gpio, ...). They act as
+// defaults: arguments given by the application still take precedence.
+// SOAPY_SX_WIRING_DIR overrides the location, which is useful for testing.
+static std::string dt_wiring_dir(void)
+{
+    const char *dir = getenv("SOAPY_SX_WIRING_DIR");
+    return dir && *dir ? dir : "/proc/device-tree/sx1255-hat-wiring";
+}
+
+static const char *const wiring_keys[] = {
+    "board", "spi", "gpiochip",
+    "reset_gpio", "rx_gpio", "tx_gpio",
+    "reset_gpiochip", "rx_gpiochip", "tx_gpiochip",
+    "alsa_card", "alsa_rx", "alsa_tx", "master_clock",
+};
+
+static bool read_dt_string(const std::string &filename, std::string &value)
+{
+    std::ifstream file(filename, std::ios::binary);
+    if (!file)
+        return false;
+    value.assign(
+        (std::istreambuf_iterator<char>(file)),
+        std::istreambuf_iterator<char>());
+    // Device-tree strings are NUL terminated.
+    const auto nul = value.find('\0');
+    if (nul != std::string::npos)
+        value.resize(nul);
+    return true;
+}
+
+static bool dt_wiring_is_present(void)
+{
+    std::string unused;
+    return read_dt_string(dt_wiring_dir() + "/name", unused);
+}
+
+static SoapySDR::Kwargs apply_dt_wiring(const SoapySDR::Kwargs &args)
+{
+    SoapySDR::Kwargs merged = args;
+    for (const char *key: wiring_keys) {
+        const auto it = merged.find(key);
+        // "board=auto" lets the overlay choose the board profile.
+        if (it != merged.end()
+            && !(strcmp(key, "board") == 0 && it->second == "auto"))
+            continue;
+        std::string value;
+        if (read_dt_string(dt_wiring_dir() + "/" + key, value)
+            && !value.empty())
+            merged[key] = value;
+    }
+    return merged;
+}
+
+// Accept both "gpiochip1" and "/dev/gpiochip1".
+static std::string gpiochip_device_path(const std::string &name)
+{
+    if (name.find('/') == std::string::npos)
+        return "/dev/" + name;
+    return name;
+}
+
 static struct board_config resolve_board_config(
     const SoapySDR::Kwargs &args,
     const struct hat_info &hat)
@@ -151,6 +223,7 @@ static struct board_config resolve_board_config(
             "m17",
             "/dev/spidev0.0",
             "/dev/gpiochip0",
+            "", "", "",
             "hw:CARD=SX1255,DEV=1",
             "hw:CARD=SX1255,DEV=0",
             25,
@@ -166,6 +239,7 @@ static struct board_config resolve_board_config(
             "sxceiver",
             "/dev/spidev0.0",
             "/dev/gpiochip0",
+            "", "", "",
             "hw:CARD=SX1255,DEV=1",
             "hw:CARD=SX1255,DEV=0",
             5,
@@ -183,7 +257,14 @@ static struct board_config resolve_board_config(
     }
 
     config.spi_path = get_arg(args, "spi", config.spi_path);
-    config.gpiochip_path = get_arg(args, "gpiochip", config.gpiochip_path);
+    config.gpiochip_path = gpiochip_device_path(
+        get_arg(args, "gpiochip", config.gpiochip_path));
+    config.reset_gpiochip_path = gpiochip_device_path(
+        get_arg(args, "reset_gpiochip", config.gpiochip_path));
+    config.rx_gpiochip_path = gpiochip_device_path(
+        get_arg(args, "rx_gpiochip", config.gpiochip_path));
+    config.tx_gpiochip_path = gpiochip_device_path(
+        get_arg(args, "tx_gpiochip", config.gpiochip_path));
     const auto alsa_card = args.find("alsa_card");
     if (alsa_card != args.end()) {
         config.alsa_rx_path = "hw:CARD=" + alsa_card->second + ",DEV=1";
@@ -192,6 +273,8 @@ static struct board_config resolve_board_config(
     config.alsa_rx_path = get_arg(args, "alsa_rx", config.alsa_rx_path);
     config.alsa_tx_path = get_arg(args, "alsa_tx", config.alsa_tx_path);
     config.reset_gpio = get_unsigned_arg(args, "reset_gpio", config.reset_gpio);
+    config.rx_gpio = get_unsigned_arg(args, "rx_gpio", config.rx_gpio);
+    config.tx_gpio = get_unsigned_arg(args, "tx_gpio", config.tx_gpio);
 
     const auto clock = args.find("master_clock");
     if (clock != args.end()) {
@@ -673,7 +756,9 @@ private:
     mutable std::recursive_mutex reg_mutex;
 
     Spi spi;
-    GpioChip gpio;
+    GpioChip gpio_reset_chip;
+    std::unique_ptr<GpioChip> gpio_rx_chip;
+    std::unique_ptr<GpioChip> gpio_tx_chip;
     std::unique_ptr<GpioLine> gpio_reset;
     std::unique_ptr<GpioLine> gpio_rx;
     std::unique_ptr<GpioLine> gpio_tx;
@@ -819,20 +904,26 @@ public:
 
         spi(board.spi_path.c_str()),
 
-        gpio(board.gpiochip_path.c_str()),
-        gpio_reset(std::make_unique<GpioLine>(gpio,
+        gpio_reset_chip(board.reset_gpiochip_path.c_str()),
+        gpio_rx_chip(board.has_rf_switch
+            ? std::make_unique<GpioChip>(board.rx_gpiochip_path.c_str())
+            : nullptr),
+        gpio_tx_chip(board.has_rf_switch
+            ? std::make_unique<GpioChip>(board.tx_gpiochip_path.c_str())
+            : nullptr),
+        gpio_reset(std::make_unique<GpioLine>(gpio_reset_chip,
             board.reset_gpio,
             "SX reset",
             GPIO_V2_LINE_FLAG_OUTPUT | GPIO_V2_LINE_FLAG_OPEN_SOURCE,
             0
         )),
-        gpio_rx(board.has_rf_switch ? std::make_unique<GpioLine>(gpio,
+        gpio_rx(board.has_rf_switch ? std::make_unique<GpioLine>(*gpio_rx_chip,
             board.rx_gpio,
             "SX RX",
             GPIO_V2_LINE_FLAG_OUTPUT,
             1
         ) : nullptr),
-        gpio_tx(board.has_rf_switch ? std::make_unique<GpioLine>(gpio,
+        gpio_tx(board.has_rf_switch ? std::make_unique<GpioLine>(*gpio_tx_chip,
             board.tx_gpio,
             "SX TX",
             GPIO_V2_LINE_FLAG_OUTPUT,
@@ -1736,6 +1827,13 @@ public:
         args["soapysx_commit"] = SoapySX_commit;
         args["board"] = board.name;
         args["reset_gpio"] = std::to_string(board.reset_gpio);
+        args["reset_gpiochip"] = board.reset_gpiochip_path;
+        if (board.has_rf_switch) {
+            args["rx_gpio"] = std::to_string(board.rx_gpio);
+            args["rx_gpiochip"] = board.rx_gpiochip_path;
+            args["tx_gpio"] = std::to_string(board.tx_gpio);
+            args["tx_gpiochip"] = board.tx_gpiochip_path;
+        }
         args["spi"] = board.spi_path;
         args["alsa_rx"] = board.alsa_rx_path;
         args["alsa_tx"] = board.alsa_tx_path;
@@ -1786,9 +1884,10 @@ public:
 /***********************************************************************
  * Find available devices
  **********************************************************************/
-static SoapySDR::KwargsList findDevice(const SoapySDR::Kwargs &args)
+static SoapySDR::KwargsList findDevice(const SoapySDR::Kwargs &user_args)
 {
     SoapySDR::KwargsList devices;
+    const SoapySDR::Kwargs args = apply_dt_wiring(user_args);
 
     // TODO: check whether a device is actually found
 
@@ -1805,11 +1904,9 @@ static SoapySDR::KwargsList findDevice(const SoapySDR::Kwargs &args)
 
     // Discovery results are passed to makeDevice by SoapySDR. Preserve
     // explicit transport overrides supplied in the discovery string.
-    const char *override_keys[] = {
-        "spi", "gpiochip", "reset_gpio", "alsa_card", "alsa_rx", "alsa_tx",
-        "master_clock"
-    };
-    for (const char *key: override_keys) {
+    for (const char *key: wiring_keys) {
+        if (strcmp(key, "board") == 0)
+            continue;
         const auto it = args.find(key);
         if (it != args.end())
             device[key] = it->second;
@@ -1822,13 +1919,18 @@ static SoapySDR::KwargsList findDevice(const SoapySDR::Kwargs &args)
 /***********************************************************************
  * Make device instance
  **********************************************************************/
-static SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args)
+static SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &user_args)
 {
     SoapySDR::logf(SOAPY_SDR_INFO, "SoapySX version %s %s", SoapySX_tag, SoapySX_commit);
+    const bool has_wiring = dt_wiring_is_present();
+    const SoapySDR::Kwargs args = apply_dt_wiring(user_args);
+    if (has_wiring)
+        SoapySDR::logf(SOAPY_SDR_INFO, "Using SX1255 HAT wiring from %s", dt_wiring_dir().c_str());
     const std::string board = get_arg(args, "board", "auto");
     const bool is_m17 = board == "m17" || board == "m17-hat"
                      || (board == "auto" && m17_overlay_is_loaded());
-    return new SoapySX(args, read_hat_info(!is_m17));
+    // Boards described by a wiring node have no HAT EEPROM to read.
+    return new SoapySX(args, read_hat_info(!is_m17 && !has_wiring));
 }
 
 /***********************************************************************
