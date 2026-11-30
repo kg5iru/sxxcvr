@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+//
+// Shared part of the SX1255 HAT overlays for the Radxa Cubie A7Z
+// (Allwinner A733, Radxa BSP kernel).
+//
+// The A7Z 40-pin header routes the Raspberry Pi HAT signals as follows:
+//
+//   HAT signal       Pin  Pi (BCM)     A7Z (A733)
+//   PCM_CLK (BCLK)   12   GPIO18       PB5  i2s0_bclk
+//   PCM_FS  (LRCK)   35   GPIO19       PB6  i2s0_lrck
+//   PCM_DIN          38   GPIO20       PB8  i2s0_din0
+//   PCM_DOUT         40   GPIO21       PB7  i2s0_dout0
+//   SPI MOSI         19   GPIO10       PD12 spi1
+//   SPI MISO         21   GPIO9        PD13 spi1
+//   SPI SCLK         23   GPIO11       PD11 spi1
+//   SPI CE0          24   GPIO8        PD10 spi1 cs0  -> /dev/spidev1.0
+//
+// The SX1255 drives BCLK and LRCK, so I2S0 is configured as clock and
+// frame consumer. SX1255 registers are written from userspace (SoapySX)
+// through spidev, so the sound card uses the dummy codec.
+//
+// GPIO lines differ per HAT and are described by the
+// /sx1255-hat-wiring node in each overlay. A7Z GPIO numbering:
+// gpiochip0 holds banks PA..PK (line = 32 * bank + pin, PA = 0) and
+// gpiochip1 holds banks PL.. (line = 32 * (bank - PL) + pin).
+
+&pio {
+	sx1255_i2s0_bclk: sx1255-i2s0-bclk {
+		pins = "PB5";
+		function = "i2s0_bclk";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	sx1255_i2s0_lrck: sx1255-i2s0-lrck {
+		pins = "PB6";
+		function = "i2s0_lrck";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	sx1255_i2s0_dout0: sx1255-i2s0-dout0 {
+		pins = "PB7";
+		function = "i2s0_dout0";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	sx1255_i2s0_din0: sx1255-i2s0-din0 {
+		pins = "PB8";
+		function = "i2s0_din0";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	sx1255_i2s0_sleep: sx1255-i2s0-sleep {
+		pins = "PB5", "PB6", "PB7", "PB8";
+		function = "io_disabled";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	sx1255_spi1_pins: sx1255-spi1-pins {
+		pins = "PD11", "PD12", "PD13";
+		function = "spi1";
+		drive-strength = <10>;
+	};
+
+	sx1255_spi1_cs: sx1255-spi1-cs {
+		pins = "PD10";
+		function = "spi1";
+		drive-strength = <10>;
+		bias-pull-up;
+	};
+
+	sx1255_spi1_sleep: sx1255-spi1-sleep {
+		pins = "PD11", "PD12", "PD13", "PD10";
+		function = "gpio_in";
+		drive-strength = <10>;
+	};
+};
+
+&spi1 {
+	clock-frequency = <50000000>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sx1255_spi1_pins &sx1255_spi1_cs>;
+	pinctrl-1 = <&sx1255_spi1_sleep>;
+	sunxi,spi-bus-mode = <1>;	/* SUNXI_SPI_BUS_MASTER */
+	sunxi,spi-cs-mode = <0>;	/* SUNXI_SPI_CS_AUTO */
+	status = "okay";
+
+	spidev0 {
+		compatible = "rohm,dh2228fv";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		spi-rx-bus-width = <1>;
+		spi-tx-bus-width = <1>;
+		status = "okay";
+	};
+};
+
+&i2s0_plat {
+	tdm-num = <0>;
+	tx-pin = <0>;
+	rx-pin = <0>;
+	rx-sync-en;
+	/* SoapySX asks for up to 65536 frames of 2 x 32 bits per direction. */
+	playback-cma = <512>;
+	capture-cma = <512>;
+	pinctrl-used;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sx1255_i2s0_bclk &sx1255_i2s0_lrck
+		     &sx1255_i2s0_dout0 &sx1255_i2s0_din0>;
+	pinctrl-1 = <&sx1255_i2s0_sleep>;
+	status = "okay";
+};
+
+&i2s0_mach {
+	/* SoapySX finds the PCM as hw:CARD=SX1255,DEV=0. */
+	soundcard-mach,name = "SX1255";
+	soundcard-mach,format = "i2s";
+	/* SX1255 is the bit clock and frame clock provider. */
+	soundcard-mach,frame-master = <&sx1255_codec>;
+	soundcard-mach,bitclock-master = <&sx1255_codec>;
+	soundcard-mach,slot-num = <2>;
+	soundcard-mach,slot-width = <32>;
+	status = "okay";
+
+	soundcard-mach,cpu {
+		sound-dai = <&i2s0_plat>;
+		soundcard-mach,pll-fs = <1>;
+		soundcard-mach,mclk-fs = <0>;
+	};
+
+	sx1255_codec: soundcard-mach,codec {
+	};
+};

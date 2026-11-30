@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+//
+// M17 Project SX1255 HAT on the Radxa Cubie A7Z.
+//
+// Radxa Cubie A7Z (Allwinner A733) only. See sx1255_cubie_a7z_common.dtsi
+// for the I2S/SPI routing. Enable only one sx1255_*cubie_a7z overlay.
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	metadata {
+		title = "SX1255 M17 Project HAT";
+		compatible = "radxa,cubie-a7z";
+		category = "misc";
+		exclusive = "i2s0_plat", "i2s0_mach", "spi1",
+			    "PB5", "PB6", "PB7", "PB8",
+			    "PD10", "PD11", "PD12", "PD13", "PL5";
+		description = "M17 Project SX1255 HAT.\nReset on pin 22 (PL5). No RF switch GPIOs.\nUse SoapySX board=m17.";
+	};
+};
+
+&{/} {
+	// SoapySX selects the M17 profile when board=auto.
+	m17-sx1255-hat {
+		compatible = "m17-project,sx1255-hat";
+		status = "okay";
+	};
+
+	/* Read by SoapySX as defaults for its device arguments. */
+	sx1255-hat-wiring {
+		board = "m17";
+		spi = "/dev/spidev1.0";
+		alsa_rx = "hw:CARD=SX1255,DEV=0";
+		alsa_tx = "hw:CARD=SX1255,DEV=0";
+		/* header pin 22, PL5 */
+		reset_gpiochip = "gpiochip1";
+		reset_gpio = "5";
+	};
+};
+
+/include/ "sx1255_cubie_a7z_common.dtsi"
