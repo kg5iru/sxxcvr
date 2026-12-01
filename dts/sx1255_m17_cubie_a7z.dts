@@ -1,9 +1,37 @@
 // SPDX-License-Identifier: MIT
 //
-// M17 Project SX1255 HAT on the Radxa Cubie A7Z.
+// M17 Project SX1255 HAT (M17-Project/SX1255_HAT-hw) on the
+// Radxa Cubie A7Z (Allwinner A733, Radxa BSP kernel 5.15).
 //
-// Radxa Cubie A7Z (Allwinner A733) only. See sx1255_cubie_a7z_common.dtsi
-// for the I2S/SPI routing. Enable only one sx1255_*cubie_a7z overlay.
+// Standalone overlay written for this one board and HAT. It does not use
+// sx1255_cubie_a7z_common.dtsi. Enable only one sx1255_*cubie_a7z overlay,
+// and do not enable rsetup's "Enable spidev on SPI1" or "Enable I2S0"
+// overlays at the same time: they claim the same controllers and pins.
+//
+// HAT netlist (SX1255_HAT-hw.kicad_pcb, connector J3), every HAT signal
+// goes through a 100R series resistor except RST and ~CS:
+//
+//   Pin  HAT net  SX1255 pin    A7Z pin  A733 function    Use
+//   12   OUT      10 CK_OUT     PB5      i2s0_bclk        bit clock in
+//   35   DIO2     23 DIO2       PB6      i2s0_lrck        frame clock in
+//   38   I_OUT    15 I_OUT      PB8      i2s0_din0        RX samples in
+//   40   I_IN     13 I_IN       PB7      i2s0_dout0       TX samples out
+//   19   MOSI     19 MOSI       PD12     spi1 (MOSI)
+//   21   MISO     18 MISO       PD13     spi1 (MISO)
+//   23   SCK      17 SCK        PD11     spi1 (CLK)
+//   24   ~CS      20 NSS        PD10     spi1 (CS0)       /dev/spidev1.0
+//   22   RST       9 RESET      PL5      GPIO "PIN_22"    active high
+//    1   +3V3, 39 GND. No other header pins are connected; there is no
+//   RF switch, PA control or EEPROM on this HAT.
+//
+// The SX1255 drives both I2S clocks, so I2S0 is clock and frame consumer.
+// SoapySX programs the SX1255 over spidev, so the sound card uses the
+// dummy codec of the Allwinner machine driver.
+//
+// RST has no pull resistor on the HAT. SoapySX drives it push-pull with
+// the pull-down enabled, so it must be able to request the line: do not
+// mux PL5 to a function or hog it here (the sunxi pin controller is
+// strict and would refuse the GPIO request).
 
 /dts-v1/;
 /plugin/;
@@ -16,27 +44,152 @@
 		exclusive = "i2s0_plat", "i2s0_mach", "spi1",
 			    "PB5", "PB6", "PB7", "PB8",
 			    "PD10", "PD11", "PD12", "PD13", "PL5";
-		description = "M17 Project SX1255 HAT.\nReset on pin 22 (PL5). No RF switch GPIOs.\nUse SoapySX board=m17.";
+		description = "M17 Project SX1255 HAT.
+I2S0 on pins 12/35/38/40, SPI1 CS0 on pins 19/21/23/24 (/dev/spidev1.0),
+SX1255 reset on pin 22 (PL5). Use SoapySX with board=auto or board=m17.";
+	};
+};
+
+&pio {
+	m17_i2s0_bclk: m17-i2s0-bclk {
+		pins = "PB5";
+		function = "i2s0_bclk";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	m17_i2s0_lrck: m17-i2s0-lrck {
+		pins = "PB6";
+		function = "i2s0_lrck";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	m17_i2s0_dout0: m17-i2s0-dout0 {
+		pins = "PB7";
+		function = "i2s0_dout0";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	m17_i2s0_din0: m17-i2s0-din0 {
+		pins = "PB8";
+		function = "i2s0_din0";
+		allwinner,drive = <1>;
+		bias-pull-down;
+	};
+
+	m17_i2s0_sleep: m17-i2s0-sleep {
+		pins = "PB5", "PB6", "PB7", "PB8";
+		function = "io_disabled";
+		allwinner,drive = <1>;
+		bias-disable;
+	};
+
+	m17_spi1_bus: m17-spi1-bus {
+		pins = "PD11", "PD12", "PD13";
+		function = "spi1";
+		drive-strength = <10>;
+	};
+
+	m17_spi1_cs0: m17-spi1-cs0 {
+		pins = "PD10";
+		function = "spi1";
+		drive-strength = <10>;
+		bias-pull-up;
+	};
+
+	m17_spi1_sleep: m17-spi1-sleep {
+		pins = "PD10", "PD11", "PD12", "PD13";
+		function = "gpio_in";
+	};
+};
+
+&spi1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <50000000>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&m17_spi1_bus &m17_spi1_cs0>;
+	pinctrl-1 = <&m17_spi1_sleep>;
+	sunxi,spi-num-cs = <1>;
+	sunxi,spi-bus-mode = <1>;	/* SUNXI_SPI_BUS_MASTER */
+	/*
+	 * SUNXI_SPI_CS_SOFT: the driver holds CS0 low for the whole SPI
+	 * message. An SX1255 register access is one burst (address byte
+	 * then data bytes) and fails if CS goes high inside it. Radxa's
+	 * MCP2515 overlay for this bus uses soft CS for the same reason.
+	 */
+	sunxi,spi-cs-mode = <1>;
+	status = "okay";
+
+	m17_sx1255_spidev: spidev@0 {
+		compatible = "rohm,dh2228fv";
+		reg = <0>;
+		/* SX1255 SPI is limited to 10 MHz; SoapySX also asks for 10 MHz. */
+		spi-max-frequency = <10000000>;
+		spi-rx-bus-width = <1>;
+		spi-tx-bus-width = <1>;
+		status = "okay";
+	};
+};
+
+&i2s0_plat {
+	tdm-num = <0>;
+	tx-pin = <0>;
+	rx-pin = <0>;
+	rx-sync-en;
+	/* SoapySX asks for up to 65536 frames of 2 x 32 bits per direction. */
+	playback-cma = <512>;
+	capture-cma = <512>;
+	pinctrl-used;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&m17_i2s0_bclk &m17_i2s0_lrck
+		     &m17_i2s0_dout0 &m17_i2s0_din0>;
+	pinctrl-1 = <&m17_i2s0_sleep>;
+	status = "okay";
+};
+
+&i2s0_mach {
+	/* SoapySX opens hw:CARD=SX1255,DEV=0 for both directions. */
+	soundcard-mach,name = "SX1255";
+	soundcard-mach,format = "i2s";
+	/* Codec (the SX1255) provides bit clock and frame clock: CBM_CFM. */
+	soundcard-mach,frame-master = <&m17_sx1255_codec>;
+	soundcard-mach,bitclock-master = <&m17_sx1255_codec>;
+	soundcard-mach,slot-num = <2>;
+	soundcard-mach,slot-width = <32>;
+	status = "okay";
+
+	soundcard-mach,cpu {
+		sound-dai = <&i2s0_plat>;
+		soundcard-mach,pll-fs = <1>;
+		soundcard-mach,mclk-fs = <0>;
+	};
+
+	/* No sound-dai: the machine driver falls back to snd-soc-dummy. */
+	m17_sx1255_codec: soundcard-mach,codec {
 	};
 };
 
 &{/} {
-	// SoapySX selects the M17 profile when board=auto.
+	/* SoapySX selects the M17 profile when board=auto. */
 	m17-sx1255-hat {
 		compatible = "m17-project,sx1255-hat";
 		status = "okay";
 	};
 
-	/* Read by SoapySX as defaults for its device arguments. */
+	/*
+	 * Defaults for SoapySX device arguments. reset_gpio is the line
+	 * name from the A7Z board device tree (gpio-line-names "PIN_22"),
+	 * so SoapySX finds it on whichever gpiochip the R_PIO controller
+	 * registers as, instead of relying on gpiochip numbering.
+	 */
 	sx1255-hat-wiring {
 		board = "m17";
 		spi = "/dev/spidev1.0";
 		alsa_rx = "hw:CARD=SX1255,DEV=0";
 		alsa_tx = "hw:CARD=SX1255,DEV=0";
-		/* header pin 22, PL5 */
-		reset_gpiochip = "gpiochip1";
-		reset_gpio = "5";
+		reset_gpio = "PIN_22";
 	};
 };
-
-/include/ "sx1255_cubie_a7z_common.dtsi"

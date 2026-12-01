@@ -12,6 +12,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <glob.h>
+#include <cerrno>
 #include <memory>
 #include <thread>
 #include <mutex>
@@ -95,6 +97,8 @@ struct board_config {
     unsigned reset_gpio;
     unsigned rx_gpio;
     unsigned tx_gpio;
+    // GPIO_V2_LINE_FLAG_* for the reset line.
+    __u64 reset_flags;
     bool has_rf_switch;
     bool encode_pa_control;
     bool fixed_master_clock;
@@ -209,6 +213,67 @@ static std::string gpiochip_device_path(const std::string &name)
     return name;
 }
 
+// Find a GPIO line by its device-tree name (gpio-line-names) on any
+// gpiochip. Returns false if no chip has a line with that name.
+static bool find_gpio_line_by_name(
+    const std::string &name,
+    std::string &chip_path,
+    unsigned &offset)
+{
+    glob_t g;
+    if (glob("/dev/gpiochip*", 0, NULL, &g) != 0)
+        return false;
+    bool found = false;
+    for (size_t i = 0; i < g.gl_pathc && !found; i++) {
+        int fd = open(g.gl_pathv[i], O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        struct gpiochip_info chip;
+        memset(&chip, 0, sizeof(chip));
+        if (ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, &chip) == 0) {
+            for (__u32 line = 0; line < chip.lines; line++) {
+                struct gpio_v2_line_info info;
+                memset(&info, 0, sizeof(info));
+                info.offset = line;
+                if (ioctl(fd, GPIO_V2_GET_LINEINFO_IOCTL, &info) == 0
+                    && name == info.name) {
+                    chip_path = g.gl_pathv[i];
+                    offset = line;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        close(fd);
+    }
+    globfree(&g);
+    return found;
+}
+
+// A GPIO argument is either a line offset on its gpiochip ("5") or a
+// line name ("PIN_22"), which also selects the gpiochip.
+static void resolve_gpio_arg(
+    const SoapySDR::Kwargs &args,
+    const std::string &key,
+    unsigned &offset,
+    std::string &chip_path)
+{
+    const auto it = args.find(key);
+    if (it == args.end())
+        return;
+    const std::string &value = it->second;
+    char *end = NULL;
+    errno = 0;
+    (void)strtoul(value.c_str(), &end, 0);
+    const bool is_number = !value.empty() && errno == 0 && end && *end == '\0';
+    if (!is_number) {
+        if (!find_gpio_line_by_name(value, chip_path, offset))
+            throw std::runtime_error("No GPIO line named " + value + " for " + key);
+        return;
+    }
+    offset = get_unsigned_arg(args, key, offset);
+}
+
 static struct board_config resolve_board_config(
     const SoapySDR::Kwargs &args,
     const struct hat_info &hat)
@@ -229,6 +294,9 @@ static struct board_config resolve_board_config(
             25,
             0,
             0,
+            // The M17 HAT has no pull resistor on RST (active high), so
+            // drive it both ways and keep the pull-down on as well.
+            GPIO_V2_LINE_FLAG_OUTPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN,
             false,
             false,
             true,
@@ -245,6 +313,7 @@ static struct board_config resolve_board_config(
             5,
             hat.product_ver == 0x0100 ? 13u : 23u,
             hat.product_ver == 0x0100 ? 12u : 22u,
+            GPIO_V2_LINE_FLAG_OUTPUT | GPIO_V2_LINE_FLAG_OPEN_SOURCE,
             true,
             true,
             false,
@@ -272,9 +341,9 @@ static struct board_config resolve_board_config(
     }
     config.alsa_rx_path = get_arg(args, "alsa_rx", config.alsa_rx_path);
     config.alsa_tx_path = get_arg(args, "alsa_tx", config.alsa_tx_path);
-    config.reset_gpio = get_unsigned_arg(args, "reset_gpio", config.reset_gpio);
-    config.rx_gpio = get_unsigned_arg(args, "rx_gpio", config.rx_gpio);
-    config.tx_gpio = get_unsigned_arg(args, "tx_gpio", config.tx_gpio);
+    resolve_gpio_arg(args, "reset_gpio", config.reset_gpio, config.reset_gpiochip_path);
+    resolve_gpio_arg(args, "rx_gpio", config.rx_gpio, config.rx_gpiochip_path);
+    resolve_gpio_arg(args, "tx_gpio", config.tx_gpio, config.tx_gpiochip_path);
 
     const auto clock = args.find("master_clock");
     if (clock != args.end()) {
@@ -914,7 +983,7 @@ public:
         gpio_reset(std::make_unique<GpioLine>(gpio_reset_chip,
             board.reset_gpio,
             "SX reset",
-            GPIO_V2_LINE_FLAG_OUTPUT | GPIO_V2_LINE_FLAG_OPEN_SOURCE,
+            board.reset_flags,
             0
         )),
         gpio_rx(board.has_rf_switch ? std::make_unique<GpioLine>(*gpio_rx_chip,
