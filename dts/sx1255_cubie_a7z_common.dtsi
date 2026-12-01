@@ -99,6 +99,17 @@
 	};
 };
 
+/*
+ * GPIO bank D (PD10-PD13, SPI1 on header pins 19/21/23/24) is powered by
+ * the AXP8191 dc1sw1 3.3 V switch. The vendor pio node declares no
+ * vcc-pd-supply, so the kernel disables dc1sw1 as an unused regulator about
+ * 30 s after boot. From then on every bank D input reads low and every SPI
+ * read returns 0x00. dc1sw1 is on from the bootloader until then; keep it on.
+ */
+&reg_dc1sw1 {
+	regulator-always-on;
+};
+
 &i2s0_plat {
 	tdm-num = <0>;
 	tx-pin = <0>;
