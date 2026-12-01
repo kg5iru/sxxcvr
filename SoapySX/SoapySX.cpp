@@ -770,6 +770,8 @@ private:
     float tx_threshold2;
     // If true, RX and TX streams have been linked using snd_pcm_link
     bool linked;
+    // TX antenna setting: true for "TX" (PA driver on while a TX stream is active).
+    bool tx_pa_wanted;
 
     // Values of registers (to be) written to the chip.
     // Storing them here makes it easier and faster to change
@@ -849,9 +851,27 @@ private:
     {
         for (size_t i = 0; i < N_INIT_REGISTERS; i++)
             set_register_bits(i, 0, 8, init_registers[i]);
-        // Enable RX and TX, just for initial testing. This should be done somewhere else.
-        set_register_bits(0, 1, 3, 0b111);
+        // Enable RX only. TX and the PA driver are enabled by apply_tx_state()
+        // while a TX stream is active, so opening the device never transmits.
+        set_register_bits(0, 1, 3, 0b001);
         write_registers_to_chip(0, N_INIT_REGISTERS);
+    }
+
+    // Set TX enable (RegMode bit 2) and PA driver enable (bit 3) from the TX
+    // stream state and the TX antenna setting. Caller must hold reg_mutex.
+    void apply_tx_state(void)
+    {
+        const bool tx_on = alsa_tx.activated;
+        set_register_bits(0x00, 2, 1, tx_on ? 1 : 0);
+        set_register_bits(0x00, 3, 1, (tx_on && tx_pa_wanted) ? 1 : 0);
+        write_registers_to_chip(0x00, 1);
+    }
+
+    // Put the chip to sleep: oscillator, RX, TX and PA driver off.
+    void sleep_chip(void)
+    {
+        set_register_bits(0, 0, 4, 0);
+        write_registers_to_chip(0, 1);
     }
 
     bool does_synth_tune(double frequency)
@@ -934,6 +954,7 @@ public:
         alsa_tx(AlsaPcm(board.alsa_tx_path, SND_PCM_STREAM_PLAYBACK)),
         tx_threshold2(0.0f),
         linked(false),
+        tx_pa_wanted(true),
         regs{0},
 
         // Allocate reasonably large buffers by default.
@@ -947,15 +968,23 @@ public:
 
         reset_chip();
         init_chip();
-        if (board.fixed_master_clock) {
-            SoapySDR_logf(SOAPY_SDR_INFO, "Using %.1f MHz reference clock", masterClock / 1.0e6);
-        } else {
-            detect_clock();
+        try {
+            if (board.fixed_master_clock) {
+                SoapySDR_logf(SOAPY_SDR_INFO, "Using %.1f MHz reference clock", masterClock / 1.0e6);
+            } else {
+                detect_clock();
+            }
+            // Open ALSA devices now when I2S clocks are already running.
+            // I am not sure if this makes any difference but just in case.
+            alsa_rx.open();
+            alsa_tx.open();
+        } catch (...) {
+            // The destructor does not run when the constructor throws,
+            // so put the chip to sleep here.
+            SoapySDR_logf(SOAPY_SDR_ERROR, "Initialization failed, putting SX1255 to sleep");
+            sleep_chip();
+            throw;
         }
-        // Open ALSA devices now when I2S clocks are already running.
-        // I am not sure if this makes any difference but just in case.
-        alsa_rx.open();
-        alsa_tx.open();
     }
 
     ~SoapySX(void)
@@ -963,8 +992,7 @@ public:
         SoapySDR_logf(SOAPY_SDR_INFO, "Uninitializing SoapySX");
 
         // Put SX1255 to sleep
-        set_register_bits(0, 0, 4, 0);
-        write_registers_to_chip(0, 1);
+        sleep_chip();
 
         // Make sure PA is turned off
         writeSetting("PA", "OFF");
@@ -1054,6 +1082,10 @@ public:
             return SOAPY_SDR_STREAM_ERROR;
         }
         stream->activated = 1;
+        if (stream->is_tx()) {
+            std::scoped_lock reg_lock(reg_mutex);
+            apply_tx_state();
+        }
 
         if (stream->stream_mode == STREAM_MODE_NORMAL) {
             if (snd_pcm_state(stream->pcm) == SND_PCM_STATE_PREPARED) {
@@ -1082,6 +1114,10 @@ public:
             return SOAPY_SDR_STREAM_ERROR;
         }
         stream->activated = 0;
+        if (stream->is_tx()) {
+            std::scoped_lock reg_lock(reg_mutex);
+            apply_tx_state();
+        }
 
         // If both streams have been deactivated, stop them.
         if ((!alsa_rx.activated) && (!alsa_tx.activated)) {
@@ -1442,9 +1478,9 @@ public:
         set_register_bits(0x13, 3, 3, r.n);
         write_registers_to_chip(0x12, 2);
         sampleRate = masterClock / divider;
-        // Enable RX and TX again
-        set_register_bits(0x00, 1, 2, 3);
-        write_registers_to_chip(0x00, 1);
+        // Enable RX again, and TX only if a TX stream is active
+        set_register_bits(0x00, 1, 1, 1);
+        apply_tx_state();
     }
 
     double getSampleRate(
@@ -1671,13 +1707,13 @@ public:
             write_registers_to_chip(0x10, 1);
         } else {
             if (name == "TX") {
-                // Enable PA
-                set_register_bits(0x00, 3, 1, 1);
+                // PA driver on whenever a TX stream is active
+                tx_pa_wanted = true;
             } else if (name == "NONE") {
-                // Disable PA
-                set_register_bits(0x00, 3, 1, 0);
+                // PA driver off
+                tx_pa_wanted = false;
             }
-            write_registers_to_chip(0x00, 1);
+            apply_tx_state();
         }
     }
 
@@ -1694,8 +1730,8 @@ public:
                 return "LB";
             return "RX";
         } else {
-            if (get_cached_register_bits(0x00, 3, 1)) {
-                // PA is enabled
+            if (tx_pa_wanted) {
+                // PA driver is enabled while a TX stream is active
                 return "TX";
             } else {
                 // PA is disabled
