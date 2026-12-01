@@ -164,6 +164,7 @@ static const char *const wiring_keys[] = {
     "board", "spi", "gpiochip",
     "reset_gpio", "rx_gpio", "tx_gpio",
     "reset_gpiochip", "rx_gpiochip", "tx_gpiochip",
+    "reset_line",
     "alsa_card", "alsa_rx", "alsa_tx", "master_clock",
 };
 
@@ -342,6 +343,14 @@ static struct board_config resolve_board_config(
     config.alsa_rx_path = get_arg(args, "alsa_rx", config.alsa_rx_path);
     config.alsa_tx_path = get_arg(args, "alsa_tx", config.alsa_tx_path);
     resolve_gpio_arg(args, "reset_gpio", config.reset_gpio, config.reset_gpiochip_path);
+    // reset_line names the reset line (gpio-line-names). If no gpiochip
+    // has a line by that name, keep reset_gpiochip/reset_gpio.
+    const auto reset_line = args.find("reset_line");
+    if (reset_line != args.end() && !reset_line->second.empty()
+        && !find_gpio_line_by_name(reset_line->second,
+            config.reset_gpiochip_path, config.reset_gpio))
+        SoapySDR_logf(SOAPY_SDR_INFO, "No GPIO line named %s, using %s line %u for reset",
+            reset_line->second.c_str(), config.reset_gpiochip_path.c_str(), config.reset_gpio);
     resolve_gpio_arg(args, "rx_gpio", config.rx_gpio, config.rx_gpiochip_path);
     resolve_gpio_arg(args, "tx_gpio", config.tx_gpio, config.tx_gpiochip_path);
 
